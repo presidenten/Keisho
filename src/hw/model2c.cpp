@@ -36,10 +36,43 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
+#include <span>
 #include <type_traits>
 
 namespace sm2::hw {
 namespace {
+
+#if defined(__ANDROID__)
+/// Fill in bel's gun calibration while it has none, which puts the sight off
+/// screen: its test menu saves nothing until both players' guns are done.
+bool seed_bel_gun_calibration(std::span<u8> work_ram)
+{
+    // The MIN and DEL bytes, and the origins and scales the game derives from them.
+    constexpr usize kBytes[]  = {0xa8607, 0xa8609, 0xa860b, 0xa860d};
+    constexpr usize kOrigin[] = {0xa17d4, 0xa2230};
+    constexpr usize kScale[]  = {0xa021c, 0xa0224};
+    constexpr float kZero     = 0.0f;
+    constexpr float kHalf     = 127.5f;
+
+    bool seeded = false;
+    for (usize player = 0; player < 2; ++player) {
+        if (std::any_of(std::begin(kBytes), std::end(kBytes),
+                        [&](usize at) { return work_ram[at + player] != 0xff; })) {
+            continue;
+        }
+        // MIN 00 and DEL FF, as the aim points in games.xml expect.
+        work_ram[kBytes[0] + player] = 0x00;
+        work_ram[kBytes[1] + player] = 0x00;
+        for (usize axis = 0; axis < 2; ++axis) {
+            std::memcpy(&work_ram[kOrigin[axis] + player * 4], &kZero, sizeof(kZero));
+            std::memcpy(&work_ram[kScale[axis] + player * 4], &kHalf, sizeof(kHalf));
+        }
+        seeded = true;
+    }
+    return seeded;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Little-endian access helpers (same as model2.cpp / model2b.cpp)
@@ -563,6 +596,12 @@ void Model2C::run_frame()
 
     m_frame_start += kCyclesPerFrame;
     ++m_frames;
+
+#if defined(__ANDROID__)
+    if (m_game.gun_missile && seed_bel_gun_calibration(m_work_ram)) {
+        SM2_INFO("bel: the gun has no calibration; using a full-range one");
+    }
+#endif
 
     m_in_frame = false;
 }
